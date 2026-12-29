@@ -100,6 +100,12 @@ The script will prompt for:
 2. API username
 3. API password (hidden input)
 
+### Export Everything (`--all`)
+```bash
+python3 fmc_get_config.py --all
+```
+Prompts for credentials once, then exports every policy of every supported type (access, NAT, prefilter, SSL, DNS) in every domain with no further prompts. Output goes to `fmc_export_<timestamp>/<domain>/<type>_<policy>.csv`. A failure on one policy is logged and skipped; the script exits with code 2 if any policy failed.
+
 ### Interactive Workflow
 
 1. **Authentication**: Script authenticates with FMC and retrieves domain UUID

@@ -11,6 +11,8 @@ import requests
 import json
 import csv
 import sys
+import os
+import re
 import getpass
 from urllib3.exceptions import InsecureRequestWarning
 from typing import Dict, List, Optional, Any
@@ -1321,12 +1323,76 @@ class CSVExporter:
         }
 
 
+def _safe_name(name: str) -> str:
+    """Make a string safe for use in a file or directory name"""
+    return re.sub(r'[^A-Za-z0-9._-]+', '_', name).strip('._') or 'unnamed'
+
+
+def export_everything(authenticator: FMCAuthenticator) -> None:
+    """Export every policy of every type in every domain to CSV, no prompts.
+
+    Layout: fmc_export_<timestamp>/<domain>/<type>_<policy>.csv
+    A failure on one policy is logged and skipped, not fatal.
+    """
+    root = f"fmc_export_{time.strftime('%Y%m%d_%H%M%S')}"
+    getters = {
+        'access': 'get_access_rules', 'nat': 'get_nat_rules', 'prefilter': 'get_prefilter_rules',
+        'ssl': 'get_ssl_rules', 'dns': 'get_dns_rules',
+    }
+    exports = {
+        'access': 'export_access_rules', 'nat': 'export_nat_rules', 'prefilter': 'export_prefilter_rules',
+        'ssl': 'export_ssl_rules', 'dns': 'export_dns_rules',
+    }
+    needs_extractor = {'access', 'nat'}
+    exported, failed = [], []
+
+    for domain in authenticator.get_domains():
+        dname = domain.get('name', 'unknown')
+        authenticator.select_domain(domain.get('uuid'))
+        extractor = FMCPolicyExtractor(authenticator)  # fresh object cache per domain
+        outdir = os.path.join(root, _safe_name(dname))
+        os.makedirs(outdir, exist_ok=True)
+
+        for ptype in getters:
+            for policy in extractor.get_policies(ptype):
+                pname = policy.get('name', 'unnamed')
+                label = f"{dname}/{ptype}/{pname}"
+                try:
+                    rules = getattr(extractor, getters[ptype])(policy.get('id'))
+                    if not rules:
+                        print(f"[!] No rules: {label}")
+                        continue
+                    path = os.path.join(outdir, f"{ptype}_{_safe_name(pname)}.csv")
+                    exporter = CSVExporter(path)
+                    args = (pname, rules, extractor) if ptype in needs_extractor else (pname, rules)
+                    getattr(exporter, exports[ptype])(*args)
+                    exported.append((label, len(rules)))
+                except Exception as e:
+                    print(f"[✗] Failed {label}: {e}")
+                    failed.append(label)
+
+    print("\n" + "=" * 80)
+    print("FULL EXPORT COMPLETE")
+    print("=" * 80)
+    print(f"Output directory: {root}")
+    print(f"Policies exported: {len(exported)} ({sum(n for _, n in exported)} rules)")
+    if failed:
+        print(f"Failed ({len(failed)}):")
+        for label in failed:
+            print(f"  - {label}")
+    print("=" * 80)
+    if failed:
+        sys.exit(2)
+
+
 def main():
     """Main execution function"""
     print("=" * 80)
     print("FMC POLICY EXPORT TOOL")
     print("Cisco Firepower Management Center API v10.0")
     print("=" * 80)
+    
+    export_all = '--all' in sys.argv[1:]
     
     # Get FMC connection details from user
     print("\n[*] Enter FMC connection details:")
@@ -1339,6 +1405,10 @@ def main():
     if not authenticator.authenticate():
         print("\n[✗] Authentication failed. Exiting.")
         sys.exit(1)
+    
+    if export_all:
+        export_everything(authenticator)
+        return
     
     # Domain selection
     domains = authenticator.get_domains()
